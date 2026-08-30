@@ -63,6 +63,9 @@ pub struct Settings {
     pub branches: BranchSettings,
     /// Regex patterns for finding branch names in merge commit summaries
     pub merge_patterns: MergePatterns,
+    /// Extra wrap settings, currently used by `CommitFormat::TableLine` for
+    /// wrapping the branch/tags column
+    pub custom_wrapping: Vec<usize>,
 }
 
 /// Helper for reading BranchSettings, required due to RegEx.
@@ -343,25 +346,25 @@ impl Characters {
     /// Default/thin graphs
     pub fn thin() -> Self {
         Characters {
-            chars: " ●○│─┼└┌┐┘┤├┴┬<>".chars().collect(),
+            chars: " ⬤◯│─┼└┌┐┘┤├┴┬<>".chars().collect(),
         }
     }
     /// Graphs with rounded corners
     pub fn round() -> Self {
         Characters {
-            chars: " ●○│─┼╰╭╮╯┤├┴┬<>".chars().collect(),
+            chars: " ⬤◯│─┼╰╭╮╯┤├┴┬<>".chars().collect(),
         }
     }
     /// Bold/fat graphs
     pub fn bold() -> Self {
         Characters {
-            chars: " ●○┃━╋┗┏┓┛┫┣┻┳<>".chars().collect(),
+            chars: " ⬤◯┃━╋┗┏┓┛┫┣┻┳<>".chars().collect(),
         }
     }
     /// Double-lined graphs
     pub fn double() -> Self {
         Characters {
-            chars: " ●○║═╬╚╔╗╝╣╠╩╦<>".chars().collect(),
+            chars: " ⬤◯║═╬╚╔╗╝╣╠╩╦<>".chars().collect(),
         }
     }
     /// ASCII-only graphs

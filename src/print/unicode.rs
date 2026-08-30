@@ -108,6 +108,7 @@ pub fn print_unicode(graph: &GitGraph, settings: &Settings) -> Result<UnicodeGra
         num_cols,
         &graph.head,
         &inserts,
+        &settings.custom_wrapping,
     )?;
 
     // Draw the graph on a grid
@@ -146,6 +147,7 @@ lines to fill the remaining rows for that commit.
 If the text needs more rows than the graph for a commit, simply add more lines
 and increase offset to next entry in index_map.
 */
+#[allow(clippy::too_many_arguments)]
 fn build_commit_lines_and_map(
     settings: &Settings,
     repository: &Repository,
@@ -154,6 +156,7 @@ fn build_commit_lines_and_map(
     num_cols: usize,
     the_head: &HeadInfo,
     inserts: &HashMap<usize, CommitRenderPlan>,
+    custom_wrapping: &[usize],
 ) -> Result<
     (
         Vec<Option<String>>, // text_lines
@@ -182,6 +185,18 @@ fn build_commit_lines_and_map(
     // Compute decorating labels
     let labels = list_labels(settings, repository)?;
     let head_idx = tracks.indices.get(&the_head.oid);
+
+    // Compute maximum length of summary line, for CommitFormat::TableLine
+    let mut max_summary_len = 0usize;
+    for info in tracks.commits.iter() {
+        let commit = repository
+            .find_commit(info.oid)
+            .map_err(|err| err.message().to_string())?;
+
+        if let Ok(Some(summary)) = commit.summary() {
+            max_summary_len = max(max_summary_len, summary.chars().count());
+        }
+    }
 
     // Compute commit text into text_lines and add blank rows
     // if needed to match branch graph inserts.
@@ -229,6 +244,8 @@ fn build_commit_lines_and_map(
                 head,
                 settings.colored,
                 wrap_options,
+                custom_wrapping,
+                max_summary_len,
             )?;
         } else {
             lines = vec![];
@@ -970,6 +987,8 @@ fn format(
     head: Option<&HeadInfo>,
     color: bool,
     wrapping: &Option<Options>,
+    custom_wrapping: &[usize],
+    max_summary_len: usize,
 ) -> Result<Vec<String>, String> {
     let branch_str = format_branches(layout, info, labels, head, color);
 
@@ -982,7 +1001,16 @@ fn format(
         None
     };
 
-    crate::print::format::format_commit_metadata(commit, branch_str, wrapping, hash_color, format)
+    crate::print::format::format_commit_metadata(
+        commit,
+        branch_str,
+        wrapping,
+        hash_color,
+        format,
+        hash_color,
+        custom_wrapping,
+        max_summary_len,
+    )
 }
 
 /// Build a string listing branches and tag

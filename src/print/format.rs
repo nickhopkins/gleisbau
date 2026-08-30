@@ -3,7 +3,10 @@
 use chrono::{FixedOffset, Local, TimeZone};
 use git2::{Commit, Time};
 use lazy_static::lazy_static;
+use regex::Regex;
+use std::cmp::{max, min};
 use std::fmt::Write;
+use std::iter::zip;
 use std::str::FromStr;
 use textwrap::Options;
 use yansi::Paint;
@@ -12,6 +15,7 @@ use yansi::Paint;
 #[derive(Ord, PartialOrd, Eq, PartialEq)]
 pub enum CommitFormat {
     OneLine,
+    TableLine,
     Short,
     Medium,
     Full,
@@ -24,6 +28,7 @@ impl FromStr for CommitFormat {
     fn from_str(str: &str) -> Result<Self, Self::Err> {
         match str {
             "oneline" | "o" => Ok(CommitFormat::OneLine),
+            "tableline" | "t" => Ok(CommitFormat::TableLine),
             "short" | "s" => Ok(CommitFormat::Short),
             "medium" | "m" => Ok(CommitFormat::Medium),
             "full" | "f" => Ok(CommitFormat::Full),
@@ -395,16 +400,156 @@ pub fn format_oneline(
     }
 }
 
+/// Format a commit for `CommitFormat::TableLine`.
+/// Align in a table, wrapping both the summary line
+/// and branch/tag labels
+#[allow(clippy::too_many_arguments)]
+pub fn format_tableline(
+    commit: &Commit,
+    branches: String,
+    wrapping: &Option<Options>,
+    branch_color: Option<u8>,
+    custom_wrapping: &[usize],
+    max_summary_len: usize,
+) -> Vec<String> {
+    // We use the first custom_wrapping as the branch width
+    let branch_width = custom_wrapping[0];
+
+    // Summary width - reminder, if not specifically set
+    // wrapping.width is (terminal width - graph width - 4)
+    let mut summary_width = wrapping
+        .as_ref()
+        .map_or(1000, |w| w.width - branch_width - 19); // 19 is for hash, date and 2 spaces
+
+    let mut cols: Vec<String> = vec![];
+    let mut widths: Vec<usize> = vec![];
+
+    let id = commit.id();
+    if let Some(color) = branch_color {
+        cols.push(format!("{}", id.to_string()[..7].fixed(color)))
+    } else {
+        cols.push(id.to_string()[..7].to_string())
+    }
+    widths.push(7);
+
+    // show author date if we have space
+    if summary_width > 40 {
+        let authr_sh_date = format_date(commit.author().when(), "%Y-%m-%d");
+        if branch_color.is_some() {
+            cols.push(format!("{}", authr_sh_date.fixed(6)));
+        } else {
+            cols.push(authr_sh_date.to_string());
+        }
+        widths.push(10);
+    } else {
+        summary_width += 11;
+    }
+
+    cols.push(commit.summary().unwrap_or(None).unwrap_or("").to_string());
+    widths.push(min(max_summary_len, summary_width)); // shrink width to max_summary_len
+
+    cols.push(branches);
+    widths.push(branch_width);
+    assert_eq!(cols.len(), widths.len());
+
+    // trim and get str's
+    let trimmed_cols = cols.iter().map(|s| s.trim()).collect();
+    table_wrap(&trimmed_cols, &widths)
+}
+
+/// Wrap the columns and transpose into rows
+fn table_wrap(cols: &Vec<&str>, widths: &Vec<usize>) -> Vec<String> {
+    let mut max_lines = 0usize;
+    let iter = zip(cols, widths);
+    let wrapped_cols: Vec<_> = iter
+        .map(|(&col, &width)| {
+            let wrapped_col = wrap_ansi(col, width);
+            max_lines = max(max_lines, wrapped_col.len());
+            (wrapped_col, width)
+        })
+        .collect();
+
+    let mut result: Vec<String> = Vec::with_capacity(max_lines);
+
+    for row_idx in 0..max_lines {
+        let mut row: Vec<String> = Vec::with_capacity(wrapped_cols.len());
+        for (v, w) in &wrapped_cols {
+            match v.get(row_idx) {
+                Some(s) => row.push(format!("{: <width$}", s, width = w)),
+                None => row.push(format!("{: <width$}", "", width = w)),
+            }
+        }
+        result.push(row.join(" "));
+    }
+    result
+}
+
+/// Retains the current ansi color escape code when wrapping text
+/// * insert current code on subsequent lines, iff that line doesn't start with a new code
+/// * adds a reset at the end if not already present
+/// * returns existing line if no codes
+fn wrap_ansi(text: &str, width: usize) -> Vec<String> {
+    let ansi_regex = Regex::new(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])").unwrap();
+    // remove ascii escape codes to get visible width
+    let visible_width = ansi_regex.replace_all(text, "").chars().count();
+
+    // return early if we don't need to wrap
+    if width == 0 || visible_width <= width {
+        return vec![text.to_owned()];
+    }
+
+    const RESET: &str = "\x1b[0m";
+    const ESC: &str = "\x1b";
+
+    let mut active_code = "";
+    let mut out: Vec<String> = vec![];
+    for s in &textwrap::wrap(text, width) {
+        let maybe_code = ansi_regex.find_iter(s).map(|m| m.as_str()).last();
+        let mod_s: String;
+        if let Some(next_code) = maybe_code {
+            if next_code == RESET {
+                mod_s = format!("{}{}", active_code, s);
+                active_code = "";
+            } else {
+                let pref = if s.starts_with(ESC) { "" } else { active_code };
+                let suff = if s.ends_with(RESET) { "" } else { RESET };
+                mod_s = format!("{}{}{}", pref, s, suff);
+                active_code = next_code;
+            };
+        } else if active_code.is_empty() {
+            mod_s = s.to_string()
+        } else {
+            mod_s = format!("{}{}{}", active_code, s, RESET)
+        }
+        out.push(mod_s);
+    }
+    out
+}
+
 /// Format commit metadata as a multiline string.
+#[allow(clippy::too_many_arguments)]
 pub fn format_commit_metadata(
     commit: &Commit,
     branches: String,
     wrapping: &Option<Options>,
     hash_color: Option<u8>,
     format: &CommitFormat,
+    branch_color: Option<u8>,
+    custom_wrapping: &[usize],
+    max_summary_len: usize,
 ) -> Result<Vec<String>, String> {
     match format {
         CommitFormat::OneLine => return Ok(format_oneline(commit, branches, wrapping, hash_color)),
+        CommitFormat::TableLine => {
+            return Ok(format_tableline(
+                commit,
+                branches,
+                wrapping,
+                branch_color,
+                custom_wrapping,
+                max_summary_len,
+            ))
+        }
         CommitFormat::Format(format) => {
             return format_commit(format, commit, branches, wrapping, hash_color)
         }
