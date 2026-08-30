@@ -973,7 +973,14 @@ fn format(
 ) -> Result<Vec<String>, String> {
     let branch_str = format_branches(layout, info, labels, head, color);
 
-    let hash_color = if color { Some(HASH_COLOR) } else { None };
+    let hash_color = if color {
+        info.branch_trace
+            .and_then(|branch_idx| layout.track_visual(branch_idx))
+            .map(|visual| visual.term_color)
+            .or(Some(HASH_COLOR))
+    } else {
+        None
+    };
 
     crate::print::format::format_commit_metadata(commit, branch_str, wrapping, hash_color, format)
 }
